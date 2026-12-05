@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Reads the live topic list from mixr.yoo7.com and rewrites index.html. Run: python3 build.py (safe to repeat; only rewrites the file when the topic list changed)"""
-import re, urllib.request, html, datetime
+import time, re, urllib.request, html, datetime
+from concurrent.futures import ThreadPoolExecutor
 BASE = 'https://mixr.yoo7.com'
+TODAY = datetime.date.today().isoformat()
 SELF = 'https://sherifmanga.github.io/mixr-topics/'
 UA = {'User-Agent': 'Mozilla/5.0'}
 def get(u):
-    for _ in range(3):
+    for k in range(5):
         try:
             return urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=25).read().decode('utf8', 'ignore')
         except Exception:
-            pass
+            time.sleep(1.5 * (k + 1))
     return ''
 def clean(s): return html.unescape(re.sub('<[^>]+>', '', s)).strip()
 home = get(BASE + '/')
@@ -34,6 +36,24 @@ for fid, (path, name) in forums.items():
             topics.setdefault(hr.group(2), (fid, hr.group(1), clean(h[m.end():end])))
         if not found: break
         start += 25
+def desc(item):
+    i, v = item
+    m = None
+    for k in range(4):
+        h = get(BASE + v[1])
+        m = re.search(r'<meta name="description" content="([^"]*)"', h)
+        if m: break
+        time.sleep(1.5 * (k + 1))
+    d = html.unescape(m.group(1)).strip() if m else ''
+    return i, d
+with ThreadPoolExecutor(3) as ex:
+    descs = dict(ex.map(desc, list(topics.items())))
+# a line shared by many topics is a site default, not the topic's own text: drop it
+from collections import Counter
+cnt = Counter(descs.values())
+for i, d in list(descs.items()):
+    if len(d) < 25 or cnt[d] > 1:
+        descs[i] = ''
 def title(t):
     t = re.sub(r'^\s*\[[^\]]*\]\s*', '', t)
     return t
@@ -45,14 +65,16 @@ for fid in order:
     if not items: continue
     body.append('<section><h2><a href="%s%s">%s</a> <span>%d</span></h2><ul>' % (BASE, forums[fid][0], esc(forums[fid][1]), len(items)))
     for i, v in items:
-        body.append('<li><a href="%s%s">%s</a></li>' % (BASE, v[1], esc(title(v[2]))))
+        d = descs.get(str(i), '')
+        body.append('<li><a href="%s%s">%s</a>%s</li>' % (BASE, v[1], esc(title(v[2])), ('<p>%s</p>' % esc(d)) if d else ''))
     body.append('</ul></section>')
 n = len(topics)
-page = '''<!DOCTYPE html>
+def render(d):
+    return '''<!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>فهرس مواضيع منتدى ميكسر | ترشيحات مسلسلات حسب منصتك وذوقك</title>
-<meta name="description" content="فهرس كامل لمواضيع منتدى ميكسر: ترشيحات مسلسلات أمريكية وكورية وآسيوية وأنمي، مرتبة حسب المنصة والنوع.">
+<title>فهرس مواضيع منتدى ميكسر | ترشيحات مسلسلات وأنمي ودراما كورية حسب منصتك وذوقك</title>
+<meta name="description" content="فهرس كامل بكل مواضيع منتدى ميكسر: ترشيحات مسلسلات أمريكية وكورية وآسيوية وأنمي مرتبة حسب المنصة والنوع، مع سطر تعريفي لكل موضوع وروابط مباشرة للمنتدى.">
 <link rel="canonical" href="%(self)s">
 <style>
 :root{--g:#c9a24a;--t:#2bb3a6;--bg:#14110f;--c:#1d1916;--tx:#efe7d8}
@@ -64,21 +86,22 @@ main{max-width:900px;margin:0 auto;padding:18px}
 section{background:var(--c);border:1px solid #2d2721;border-radius:12px;margin:16px 0;padding:6px 18px 12px}
 h2{font-size:1.2rem;margin:10px 0;color:var(--g)}h2 a{color:inherit;text-decoration:none}h2 span{font-size:.8rem;background:#2d2721;border-radius:10px;padding:1px 9px;color:var(--t);margin-right:6px}
 ul{list-style:none;margin:0;padding:0}li{padding:7px 0;border-top:1px dotted #3a332b}li:first-child{border:0}
-li a{color:var(--tx);text-decoration:none}li a:hover,li a:focus{color:var(--t);text-decoration:underline}
+li p{margin:2px 0 0;font-size:.88rem;line-height:1.6;color:#a89f8d}li a{color:var(--tx);text-decoration:none}li a:hover,li a:focus{color:var(--t);text-decoration:underline}
 footer{text-align:center;padding:22px;color:#8d8576;font-size:.85rem}footer a{color:var(--t)}
 </style></head><body>
-<header><h1>ميكسر</h1><p>خلطة المشاهدة الصح: ترشيحات مسلسلات وأنمي ودراما كورية وآسيوية حسب منصتك وذوقك، بالعربي.</p>
+<header><h1>فهرس مواضيع منتدى ميكسر</h1><p>خلطة المشاهدة الصح: ترشيحات مسلسلات وأنمي ودراما كورية وآسيوية حسب منصتك وذوقك، بالعربي.</p>
 <a class="go" href="%(base)s/">ادخل المنتدى</a></header>
 <main><p>%(n)d موضوع في %(s)d قسم، الأحدث أولا.</p>
 %(body)s
 </main>
-<footer><a href="%(base)s/">mixr.yoo7.com</a></footer>
-</body></html>''' % dict(base=BASE, self=SELF, n=n, s=len([1 for f in order if any(v[0]==f for v in topics.values())]), body='\n'.join(body))
+<footer>آخر تحديث للفهرس: %(d)s · <a href="%(base)s/">mixr.yoo7.com</a></footer>
+</body></html>''' % dict(d=d, base=BASE, self=SELF, n=n, s=len([1 for f in order if any(v[0]==f for v in topics.values())]), body='\n'.join(body))
 import os
 old = open('index.html', encoding='utf8').read() if os.path.exists('index.html') else ''
-page += '\n'
-if old == page:
+m = re.search(r'آخر تحديث للفهرس: (\d{4}-\d{2}-\d{2})', old)
+# keep the old date unless something else changed, so repeat runs change nothing
+if m and render(m.group(1)) + '\n' == old:
     print('no change, topics linked:', n)
 else:
-    open('index.html', 'w', encoding='utf8').write(page)
+    open('index.html', 'w', encoding='utf8').write(render(TODAY) + '\n')
     print('index.html updated, topics linked:', n)
