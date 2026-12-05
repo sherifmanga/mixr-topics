@@ -76,6 +76,7 @@ footer{text-align:center;padding:22px;color:#8d8576;font-size:.85rem}footer a{co
 </body></html>''' % dict(base=BASE, self=SELF, n=n, s=len([1 for f in order if any(v[0]==f for v in topics.values())]), body='\n'.join(body))
 import os
 old = open('index.html', encoding='utf8').read() if os.path.exists('index.html') else ''
+page += '\n'
 if old == page:
     print('no change, topics linked:', n)
 else:
