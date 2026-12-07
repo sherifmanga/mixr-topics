@@ -81,7 +81,7 @@ def render(d):
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:17px/1.7 Tahoma,"Segoe UI",Arial,sans-serif}
 header{padding:34px 18px 22px;text-align:center;border-bottom:2px solid var(--g);background:linear-gradient(#211b14,var(--bg))}
 h1{margin:0 0 6px;font-size:2rem;color:var(--g)}header p{margin:0 auto;max-width:640px;color:#cfc6b4}
-.go{display:inline-block;margin-top:14px;padding:8px 22px;border-radius:24px;background:var(--t);color:#06201d;text-decoration:none;font-weight:700}
+.go{display:inline-block;margin:18px 0 4px;padding:13px 44px;border-radius:10px;background:#16202c;color:#e8c766;border:1px solid #c9a227;box-shadow:inset 0 0 0 1px rgba(201,162,39,.18);text-decoration:none;font-weight:700;font-size:1.12rem;letter-spacing:.2px}.go:hover,.go:focus{background:#1f2c3a;color:#f2d888;border-color:#e8c766}
 main{max-width:900px;margin:0 auto;padding:18px}
 section{background:var(--c);border:1px solid #2d2721;border-radius:12px;margin:16px 0;padding:6px 18px 12px}
 h2{font-size:1.2rem;margin:10px 0;color:var(--g)}h2 a{color:inherit;text-decoration:none}h2 span{font-size:.8rem;background:#2d2721;border-radius:10px;padding:1px 9px;color:var(--t);margin-right:6px}
