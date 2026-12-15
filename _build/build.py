@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Turn parsed forum topics into contract JSON + mirror HTML pages, index and sitemap."""
+import re, os, json, html, glob, hashlib, datetime
+
+ROOT = os.environ.get('MIRROR_ROOT', '/tmp/mirror')
+DATA = os.path.join(ROOT, 'data')
+OUT = os.path.join(ROOT, 'repo')
+_TPL_CANDIDATES = ['/downloads/topic-template-5012b1da.html', os.path.join(ROOT, '_build', 'topic-template.html')]
+_TPL = next((p for p in _TPL_CANDIDATES if os.path.exists(p)), None)
+if not _TPL:
+    raise SystemExit('template not found: expected _build/topic-template.html')
+TEMPLATE = open(_TPL, encoding='utf8').read()
+MIRROR = 'https://sherifmanga.github.io/mixr-topics/'
+SEO_FILE = os.path.join(ROOT, 'seo.json')
+try:
+    SEO_OVERRIDES = json.load(open(SEO_FILE, encoding='utf8'))
+except Exception:
+    SEO_OVERRIDES = {}
+SEO_OVERRIDES = {str(k).lstrip('t'): v for k, v in SEO_OVERRIDES.items() if str(v).strip()}
+ADD_OG = os.path.exists(os.path.join(ROOT, 'add_og'))
+HEADINGS = {'نموذج الترشيح', 'القصة (بدون حرق)', 'التعليقات', 'شوف كمان', 'سؤال واحد', 'اكتب ردك', 'مواضيع قريبة'}
+LABELS = ['العنوان', 'التقييم', 'البلد', 'النوع', 'عدد الحلقات', 'الملصق', 'لماذا أرشحه']
+
+def txt(s):
+    s = re.sub(r'<[^>]+>', '', s)
+    return re.sub(r'\s+', ' ', html.unescape(s)).strip()
+
+def is_block(s):
+    t = s.strip()
+    return t.startswith(('<div', '<p', '<table', '<blockquote', '<ul', '<figure'))
+
+def as_blocks(chunks):
+    out = []
+    for c in chunks:
+        c = c.strip()
+        if not c:
+            continue
+        out.append(c if is_block(c) else '<p>' + c + '</p>')
+    return '\n'.join(out)
+
+def split_body(body_html):
+    s = re.sub(r'<a\b[^>]*>\s*<img[^>]*form-[^>]*>\s*</a>', '', body_html)
+    s = re.sub(r'<div style="display:\s*none[^>]*>.*?</div>', '', s, flags=re.S)
+    return [p.strip() for p in re.split(r'<br\s*/?>', s, flags=re.I)]
+
+def parse_body(body_html):
+    out = {'intro': [], 'story': [], 'comments': [], 'seealso': [], 'question': [], 'related': [],
+           'fields': {}, 'date': None, 'poster': None}
+    section = 'header'
+    for chunk in split_body(body_html):
+        t = txt(chunk)
+        if not t and '<img' not in chunk:
+            continue
+        if t in HEADINGS:
+            section = t
+            continue
+        m = re.match(r'^(%s)\s*:\s*(.*)$' % '|'.join(re.escape(l) for l in LABELS), t, re.S)
+        if m and section in ('نموذج الترشيح', 'header'):
+            out['fields'][m.group(1)] = m.group(2).strip()
+            continue
+        if section == 'header':
+            if t.startswith('التاريخ:'):
+                out['date'] = t.split(':', 1)[1].strip()
+                continue
+            im = re.search(r'<img[^>]+src="([^"]+)"[^>]*>', chunk)
+            if im and not out['poster']:
+                style = re.search(r'style="([^"]*)"', chunk)
+                w = re.search(r'width:\s*(\d+)px', style.group(1)) if style else None
+                h = re.search(r'height:\s*(\d+)px', style.group(1)) if style else None
+                link = re.search(r'<a[^>]+href="([^"]+)"', chunk)
+                out['poster'] = {'url': im.group(1), 'width': int(w.group(1)) if w else None,
+                                 'height': int(h.group(1)) if h else None,
+                                 'link': link.group(1) if link else None}
+                continue
+            if t:
+                out['intro'].append(chunk)
+        elif section == 'القصة (بدون حرق)':
+            out['story'].append(chunk)
+        elif section == 'التعليقات':
+            out['comments'].append(chunk)
+        elif section == 'شوف كمان':
+            out['seealso'].append(chunk)
+        elif section == 'سؤال واحد':
+            out['question'].append(chunk)
+        elif section == 'مواضيع قريبة':
+            out['related'].append(chunk)
+    return out
+
+def work_and_year(field_title, topic_title):
+    name = re.sub(r'^\s*\[[^\]]*\]\s*', '', field_title or topic_title or '')
+    name = re.sub(r'^\s*مسلسل\s+', '', name)
+    year = None
+    m = re.search(r'\((\d{4})', name)
+    if m:
+        year = int(m.group(1))
+    work = re.split(r'\s*\(', name)[0].strip(' ،|')
+    return work, year
+
+def esc(s):
+    return html.escape(s or '', quote=True)
+
+def render(d):
+    t = d['_parsed']
+    topic_title = d['title']
+    f = t['fields']
+    work, year = work_and_year(f.get('العنوان'), topic_title)
+    poster = t['poster'] or {'url': '', 'width': None, 'height': None}
+    intro_html = as_blocks(t['intro'])
+    story_html = as_blocks(t['story'])
+    comments_html = ('<blockquote>\n' + as_blocks(t['comments']) + '\n</blockquote>') if t['comments'] else ''
+    question = ' '.join(txt(c) for c in t['question']).strip()
+    see_also_html = ''
+    if t['seealso']:
+        chunk = t['seealso'][0]
+        a = re.search(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', chunk, re.S)
+        if a:
+            rest = txt(re.sub(r'<a[^>]*>.*?</a>', '', chunk, flags=re.S)).strip(' —-')
+            see_also_html = '<a href="%s">%s</a>' % (esc(html.unescape(a.group(1))), txt(a.group(2)))
+            if rest:
+                see_also_html += ' — ' + esc(rest)
+    related_items = []
+    for chunk in t['related']:
+        for m in re.finditer(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', chunk, re.S):
+            related_items.append('<li><a href="%s">%s</a></li>' % (esc(html.unescape(m.group(1))), txt(m.group(2))))
+    trailer_html = ''
+    yt = re.search(r'(?:youtube\.com/watch\?v=|youtu\.be/)([\w-]{6,})', d.get('body_html') or '')
+    if yt:
+        trailer_html = '<p><a class="trailer" href="https://www.youtube.com/watch?v=%s">الإعلان على يوتيوب</a></p>' % yt.group(1)
+    # seo: two lines naming the work, the year, the story and the rating
+    intro_plain = ' '.join(txt(c) for c in t['intro']).strip()
+    sentences = re.split(r'(?<=[.!؟])\s+', intro_plain)
+    story = ' '.join(sentences[:2]).strip()
+    if len(story) > 240:
+        story = story[:240].rsplit(' ', 1)[0] + '…'
+    head = 'قصة مسلسل %s' % work + ((' (%d)' % year) if year else '')
+    tail_bits = []
+    ep = f.get('عدد الحلقات') or ''
+    if ep:
+        tail_bits.append(ep)
+    rt = f.get('التقييم') or ''
+    if rt:
+        tail_bits.append('تقييم ' + rt)
+    seo = head + ': ' + story + ((' ' + '، '.join(tail_bits) + '.') if tail_bits else '')
+    seo = re.sub(r'\s+', ' ', seo).strip()
+    override = SEO_OVERRIDES.get(str(d['id']))
+    if override:
+        seo = override.strip()
+    json_ld = json.dumps({'@context': 'https://schema.org', '@type': 'TVSeries', 'name': work,
+                          'inLanguage': 'ar', 'url': d['canonical_url'], 'description': seo},
+                         ensure_ascii=False, indent=2)
+    if year:
+        json_ld = json_ld.replace('"@type": "TVSeries"', '"@type": "TVSeries",\n  "datePublished": "%d"' % year, 1)
+    repl = {
+        '{{TITLE}}': esc(topic_title), '{{SEO_DESCRIPTION}}': esc(seo),
+        '{{CANONICAL_URL}}': esc(d['canonical_url']), '{{SLUG}}': esc(d['slug']),
+        '{{PUBLISHED_AT}}': esc(t['date']), '{{SECTION_NAME}}': esc(d.get('section_name')),
+        '{{RATING_LINE}}': esc(f.get('التقييم', '')), '{{POSTER_URL}}': esc(poster['url']),
+        '{{POSTER_ALT}}': esc('بوستر ' + work), '{{POSTER_WIDTH}}': str(poster['width'] or ''),
+        '{{POSTER_HEIGHT}}': str(poster['height'] or ''), '{{INTRO_HTML}}': intro_html,
+        '{{JSON_LD}}': json_ld, '{{FACT_TITLE}}': esc(f.get('العنوان')), '{{FACT_RATING}}': esc(f.get('التقييم')),
+        '{{FACT_COUNTRY}}': esc(f.get('البلد')), '{{FACT_GENRE}}': esc(f.get('النوع')),
+        '{{FACT_EPISODES}}': esc(f.get('عدد الحلقات')), '{{FACT_WHY}}': esc(f.get('لماذا أرشحه')),
+        '{{TRAILER_HTML}}': trailer_html, '{{STORY_HTML}}': story_html,
+        '{{COMMENTS_HTML}}': comments_html, '{{SEE_ALSO_HTML}}': see_also_html,
+        '{{QUESTION}}': esc(question), '{{RELATED_HTML}}': '\n        '.join(related_items),
+    }
+    page = TEMPLATE
+    for k, v in repl.items():
+        page = page.replace(k, v)
+    if ADD_OG or override:
+        og = '<meta property="og:description" content="%s">' % esc(seo)
+        if 'og:description' not in page:
+            page = page.replace('<link rel="canonical"', og + '\n<link rel="canonical"', 1)
+    return re.sub(r'^<!--.*?-->\s*', '', page, flags=re.S)
+
+def main(ids=None):
+    os.makedirs(os.path.join(OUT, 'assets'), exist_ok=True)
+    pages = []
+    for p in sorted(glob.glob(os.path.join(DATA, 't*.json'))):
+        d = json.load(open(p, encoding='utf8'))
+        tid = d['id']
+        if ids and tid not in ids:
+            continue
+        canon = d.get('canonical')
+        if not canon:
+            print('REFUSED: no canonical for', tid)
+            continue
+        d['canonical_url'] = canon
+        d['slug'] = canon.split('mixr.yoo7.com/', 1)[-1]
+        parsed = parse_body(d.get('body_html') or '')
+        d['_parsed'] = parsed
+        f = parsed['fields']
+        work, year = work_and_year(f.get('العنوان'), d['title'])
+        poster = parsed['poster'] or {}
+        iso_date = None
+        if parsed['date']:
+            m = re.match(r'(\d{1,2})[./](\d{1,2})[./](\d{4})', parsed['date'])
+            if m:
+                iso_date = '%s-%02d-%02d' % (m.group(3), int(m.group(2)), int(m.group(1)))
+        page = render(d)
+        open(os.path.join(OUT, 't%d.html' % tid), 'w', encoding='utf8').write(page)
+        pages.append((tid, d, parsed, iso_date, work, year))
+    pages.sort(key=lambda x: x[0], reverse=True)
+    sections = {}
+    for tid, d, parsed, iso_date, work, year in pages:
+        key = (d.get('section_id') or 99, d.get('section_name') or 'أقسام أخرى')
+        sections.setdefault(key, []).append((tid, d, parsed))
+    idx = ['<!doctype html>', '<html lang="ar" dir="rtl">', '<head>', '<meta charset="utf-8">',
+           '<meta name="viewport" content="width=device-width, initial-scale=1">',
+           '<title>مرآة منتدى ميكسر — كل الترشيحات في صفحة واحدة</title>',
+           '<meta name="description" content="فهرس نصوص ترشيحات مسلسلات من منتدى ميكسر، مرتب حسب القسم، بنص كامل وتقييم ومصادر، للقراءة والاقتباس.">',
+           '<link rel="stylesheet" href="assets/style.css">', '</head>', '<body>',
+           '<header class="site"><a href="index.html">مرآة منتدى ميكسر</a></header>', '<main>',
+           '<h1>فهرس الترشيحات</h1>',
+           '<p class="lead">كل موضوع في المنتدى بنصه الكامل، مرتب حسب القسم. كل صفحة فيها العمل، القصة، التقييم، وعدد الحلقات، ولينك الموضوع الأصلي.</p>']
+    for (sid, sname), items in sorted(sections.items(), key=lambda kv: kv[0][0]):
+        idx.append('    <section>')
+        idx.append('      <h2>%s</h2>' % esc(sname))
+        idx.append('      <ul class="topics">')
+        for tid, d, parsed in items:
+            desc = re.sub(r'^التاريخ:\s*[\d./]+\s*', '', d.get('meta_description') or '')[:180]
+            idx.append('        <li><a href="t%d.html">%s</a>%s</li>' % (
+                tid, esc(d['title']), ('<span class="d">%s</span>' % esc(desc)) if desc else ''))
+        idx.append('      </ul>')
+        idx.append('    </section>')
+    idx += ['</main>', '<footer class="site"><p>النصوص منشورة أصلًا في منتدى ميكسر، والصفحة دي نسخة للقراءة والاقتباس.</p></footer>', '</body>', '</html>']
+    open(os.path.join(OUT, 'index.html'), 'w', encoding='utf8').write('\n'.join(idx) + '\n')
+    sm = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+          '  <url><loc>%s</loc><changefreq>daily</changefreq></url>' % MIRROR]
+    for tid, d, parsed, iso_date, work, year in pages:
+        sm.append('  <url><loc>%st%d.html</loc>%s</url>' % (MIRROR, tid, ('<lastmod>%s</lastmod>' % iso_date) if iso_date else ''))
+    sm.append('</urlset>')
+    open(os.path.join(OUT, 'sitemap.xml'), 'w', encoding='utf8').write('\n'.join(sm) + '\n')
+    print('built', len(pages), 'pages')
+    return pages
+
+if __name__ == '__main__':
+    main()
