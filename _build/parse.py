@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Parse saved raw topic HTML into structured JSON (one object per topic)."""
 import re, os, json, html, glob, datetime
-RAW='/tmp/mirror/raw'; OUT='/tmp/mirror/data'
+ROOT=os.environ.get('MIRROR_ROOT', os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+RAW=os.environ.get('RAW_DIR', os.path.join(ROOT, 'raw'))
+OUT=os.environ.get('DATA_DIR', os.path.join(ROOT, 'data'))
 os.makedirs(OUT, exist_ok=True)
 
 def find_div_block(h, start_marker):

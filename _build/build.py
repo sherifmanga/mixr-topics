@@ -2,22 +2,23 @@
 """Turn parsed forum topics into contract JSON + mirror HTML pages, index and sitemap."""
 import re, os, json, html, glob, hashlib, datetime
 
-ROOT = os.environ.get('MIRROR_ROOT', '/tmp/mirror')
-DATA = os.path.join(ROOT, 'data')
-OUT = os.path.join(ROOT, 'repo')
-_TPL_CANDIDATES = ['/downloads/topic-template-5012b1da.html', os.path.join(ROOT, '_build', 'topic-template.html')]
+ROOT = os.environ.get('MIRROR_ROOT', os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DATA = os.environ.get('DATA_DIR', os.path.join(ROOT, 'data'))
+OUT = os.environ.get('OUTPUT_DIR', os.path.join(ROOT, 'repo'))
+BASELINE_ROOT = os.environ.get('BASELINE_ROOT', ROOT)
+_TPL_CANDIDATES = [os.path.join(ROOT, '_build', 'topic-template.html')]
 _TPL = next((p for p in _TPL_CANDIDATES if os.path.exists(p)), None)
 if not _TPL:
     raise SystemExit('template not found: expected _build/topic-template.html')
 TEMPLATE = open(_TPL, encoding='utf8').read()
 MIRROR = 'https://sherifmanga.github.io/mixr-topics/'
-SEO_FILE = os.path.join(ROOT, 'seo.json')
+SEO_FILE = os.path.join(ROOT, '_build', 'seo.json')
 try:
     SEO_OVERRIDES = json.load(open(SEO_FILE, encoding='utf8'))
 except Exception:
     SEO_OVERRIDES = {}
 SEO_OVERRIDES = {str(k).lstrip('t'): v for k, v in SEO_OVERRIDES.items() if str(v).strip()}
-ADD_OG = os.path.exists(os.path.join(ROOT, 'add_og'))
+ADD_OG = True
 HEADINGS = {'نموذج الترشيح', 'القصة (بدون حرق)', 'التعليقات', 'شوف كمان', 'سؤال واحد', 'اكتب ردك', 'مواضيع قريبة'}
 LABELS = ['العنوان', 'التقييم', 'البلد', 'النوع', 'عدد الحلقات', 'الملصق', 'لماذا أرشحه']
 
@@ -173,38 +174,129 @@ def render(d):
             page = page.replace('<link rel="canonical"', og + '\n<link rel="canonical"', 1)
     return re.sub(r'^<!--.*?-->\s*', '', page, flags=re.S)
 
+def published_baseline(path, sitemap_dates, section_order):
+    """Read an already-published mirror page without rewriting it."""
+    raw = open(path, encoding='utf8', errors='replace').read()
+    tid = int(re.search(r't(\d+)\.html$', path).group(1))
+    def one(pattern):
+        m = re.search(pattern, raw, re.S | re.I)
+        return html.unescape(m.group(1)).strip() if m else ''
+    title = one(r'<h1\b[^>]*>(.*?)</h1>')
+    title = txt(title)
+    description = one(r'<meta\s+name="description"\s+content="([^"]*)"')
+    canonical = one(r'<link\s+rel="canonical"\s+href="([^"]*)"')
+    meta = re.search(r'<p\s+class="meta"[^>]*>(.*?)</p>', raw, re.S | re.I)
+    spans = re.findall(r'<span[^>]*>(.*?)</span>', meta.group(1), re.S | re.I) if meta else []
+    spans = [txt(x) for x in spans]
+    section = spans[0] if len(spans) > 0 else ''
+    date = re.sub(r'^نُشر في\s*', '', spans[1]) if len(spans) > 1 else ''
+    rating = spans[2] if len(spans) > 2 else ''
+    poster_match = re.search(r'<figure\s+class="poster"[^>]*>.*?<img\b([^>]*)>', raw, re.S | re.I)
+    poster_attrs = poster_match.group(1) if poster_match else ''
+    poster_url = one(r'<figure\s+class="poster"[^>]*>.*?<img\b[^>]*\bsrc="([^"]*)"')
+    fields = {}
+    for th, td in re.findall(r'<tr>\s*<th[^>]*>(.*?)</th>\s*<td[^>]*>(.*?)</td>\s*</tr>', raw, re.S | re.I):
+        fields[txt(th)] = txt(td)
+    required = {'title': title, 'description': description, 'canonical': canonical, 'section': section}
+    missing = [k for k, v in required.items() if not v]
+    if missing or not poster_match or len(spans) < 3 or len(fields) < 6:
+        raise SystemExit('baseline page %s lacks fields: %s' % (tid, ','.join(missing or ['poster/meta spans/facts table'])))
+    dm = re.match(r'(\d{1,2})[./](\d{1,2})[./](\d{4})', date)
+    iso_date = ('%s-%02d-%02d' % (dm.group(3), int(dm.group(2)), int(dm.group(1)))) if dm else None
+    width = re.search(r'\bwidth="(\d+)"', poster_attrs)
+    height = re.search(r'\bheight="(\d+)"', poster_attrs)
+    return {'id': tid, 'title': title, 'meta_description': description,
+            'canonical': canonical, 'section_name': section,
+            'section_order': section_order.get(section, 999), 'topic_date': date,
+            'iso_date': sitemap_dates.get(tid) or iso_date, 'rating': rating,
+            'poster': poster_url, 'poster_width': int(width.group(1)) if width else None,
+            'poster_height': int(height.group(1)) if height else None, 'fields': fields}
+
+def existing_sitemap_dates(root):
+    path = os.path.join(root, 'sitemap.xml')
+    result = {}
+    if not os.path.exists(path):
+        raise SystemExit('baseline sitemap.xml missing')
+    raw = open(path, encoding='utf8').read()
+    for block in re.findall(r'<url>(.*?)</url>', raw, re.S):
+        loc = re.search(r'<loc>[^<]*?/t(\d+)\.html</loc>', block)
+        last = re.search(r'<lastmod>(\d{4}-\d{2}-\d{2})</lastmod>', block)
+        if loc and last:
+            result[int(loc.group(1))] = last.group(1)
+    return result
+
+def existing_section_order(root):
+    path = os.path.join(root, 'index.html')
+    if not os.path.exists(path):
+        raise SystemExit('baseline index.html missing')
+    raw = open(path, encoding='utf8').read()
+    names = [txt(x) for x in re.findall(r'<h2[^>]*>(.*?)</h2>', raw, re.S | re.I)]
+    return {name: i for i, name in enumerate(names)}
+
 def main(ids=None):
+    os.makedirs(OUT, exist_ok=True)
+    root = BASELINE_ROOT
     os.makedirs(os.path.join(OUT, 'assets'), exist_ok=True)
-    pages = []
+    order = existing_section_order(root)
+    sitemap_dates = existing_sitemap_dates(root)
+    baseline = []
+    for p in sorted(glob.glob(os.path.join(root, 't*.html'))):
+        if re.fullmatch(r't\d+\.html', os.path.basename(p)):
+            baseline.append(published_baseline(p, sitemap_dates, order))
+    baseline_ids = {x['id'] for x in baseline}
+    index_raw = open(os.path.join(root, 'index.html'), encoding='utf8').read()
+    index_ids = {int(x) for x in re.findall(r'href="t(\d+)\.html"', index_raw)}
+    sitemap_raw = open(os.path.join(root, 'sitemap.xml'), encoding='utf8').read()
+    sitemap_ids = {int(x) for x in re.findall(r'/t(\d+)\.html', sitemap_raw)}
+    if baseline_ids != index_ids or baseline_ids != sitemap_ids:
+        raise SystemExit('published baseline page/index/sitemap IDs do not match')
+    base_ids = baseline_ids
+    if len(base_ids) != len(baseline):
+        raise SystemExit('duplicate topic IDs in published baseline')
+    generated = []
     for p in sorted(glob.glob(os.path.join(DATA, 't*.json'))):
         d = json.load(open(p, encoding='utf8'))
-        tid = d['id']
+        tid = int(d['id'])
         if ids and tid not in ids:
             continue
+        if tid in base_ids:
+            raise SystemExit('REFUSED: refusing to overwrite existing published page t%d.html' % tid)
         canon = d.get('canonical')
-        if not canon:
-            print('REFUSED: no canonical for', tid)
-            continue
+        if not canon or not canon.startswith('https://mixr.yoo7.com/t%d-' % tid):
+            raise SystemExit('REFUSED: missing or mismatched live canonical for t%d' % tid)
         d['canonical_url'] = canon
         d['slug'] = canon.split('mixr.yoo7.com/', 1)[-1]
         parsed = parse_body(d.get('body_html') or '')
         d['_parsed'] = parsed
-        f = parsed['fields']
-        work, year = work_and_year(f.get('العنوان'), d['title'])
-        poster = parsed['poster'] or {}
-        iso_date = None
-        if parsed['date']:
-            m = re.match(r'(\d{1,2})[./](\d{1,2})[./](\d{4})', parsed['date'])
-            if m:
-                iso_date = '%s-%02d-%02d' % (m.group(3), int(m.group(2)), int(m.group(1)))
+        if not d.get('section_name') or not parsed.get('date') or not parsed.get('poster') or len(parsed.get('fields', {})) < 6:
+            raise SystemExit('REFUSED: t%d is missing section/date/poster/fact fields' % tid)
         page = render(d)
+        # All descriptions, including temporary generated ones, belong in all three metadata places.
+        desc = re.search(r'<meta name="description" content="([^"]*)">', page)
+        og = re.search(r'<meta property="og:description" content="([^"]*)">', page)
+        ld = re.search(r'"description"\s*:\s*"((?:[^"\\]|\\.)*)"', page, re.S)
+        if not desc or not og or not ld:
+            raise SystemExit('REFUSED: t%d is missing one of the three description fields' % tid)
         open(os.path.join(OUT, 't%d.html' % tid), 'w', encoding='utf8').write(page)
-        pages.append((tid, d, parsed, iso_date, work, year))
-    pages.sort(key=lambda x: x[0], reverse=True)
+        iso_date = None
+        dm = re.match(r'(\d{1,2})[./](\d{1,2})[./](\d{4})', parsed['date'])
+        if dm:
+            iso_date = '%s-%02d-%02d' % (dm.group(3), int(dm.group(2)), int(dm.group(1)))
+        generated.append({'id': tid, 'title': d['title'], 'meta_description': html.unescape(desc.group(1)),
+                          'canonical': canon, 'section_name': d['section_name'],
+                          'section_order': order.get(d['section_name'], 999),
+                          'topic_date': parsed['date'], 'iso_date': iso_date,
+                          'rating': parsed['fields'].get('التقييم', ''),
+                          'poster': parsed['poster']['url'], 'poster_width': parsed['poster']['width'],
+                          'poster_height': parsed['poster']['height'], 'fields': parsed['fields']})
+    pages = baseline + generated
+    if len({p['id'] for p in pages}) != len(pages):
+        raise SystemExit('duplicate topic IDs after merge')
+    pages.sort(key=lambda x: x['id'], reverse=True)
     sections = {}
-    for tid, d, parsed, iso_date, work, year in pages:
-        key = (d.get('section_id') or 99, d.get('section_name') or 'أقسام أخرى')
-        sections.setdefault(key, []).append((tid, d, parsed))
+    for item in pages:
+        key = (item['section_order'], item['section_name'])
+        sections.setdefault(key, []).append(item)
     idx = ['<!doctype html>', '<html lang="ar" dir="rtl">', '<head>', '<meta charset="utf-8">',
            '<meta name="viewport" content="width=device-width, initial-scale=1">',
            '<title>مرآة منتدى ميكسر — كل الترشيحات في صفحة واحدة</title>',
@@ -217,21 +309,22 @@ def main(ids=None):
         idx.append('    <section>')
         idx.append('      <h2>%s</h2>' % esc(sname))
         idx.append('      <ul class="topics">')
-        for tid, d, parsed in items:
-            desc = re.sub(r'^التاريخ:\s*[\d./]+\s*', '', d.get('meta_description') or '')[:180]
+        for item in items:
+            desc = (item.get('meta_description') or '')[:180]
             idx.append('        <li><a href="t%d.html">%s</a>%s</li>' % (
-                tid, esc(d['title']), ('<span class="d">%s</span>' % esc(desc)) if desc else ''))
+                item['id'], esc(item['title']), ('<span class="d">%s</span>' % esc(desc)) if desc else ''))
         idx.append('      </ul>')
         idx.append('    </section>')
     idx += ['</main>', '<footer class="site"><p>النصوص منشورة أصلًا في منتدى ميكسر، والصفحة دي نسخة للقراءة والاقتباس.</p></footer>', '</body>', '</html>']
     open(os.path.join(OUT, 'index.html'), 'w', encoding='utf8').write('\n'.join(idx) + '\n')
     sm = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
           '  <url><loc>%s</loc><changefreq>daily</changefreq></url>' % MIRROR]
-    for tid, d, parsed, iso_date, work, year in pages:
-        sm.append('  <url><loc>%st%d.html</loc>%s</url>' % (MIRROR, tid, ('<lastmod>%s</lastmod>' % iso_date) if iso_date else ''))
+    for item in sorted(pages, key=lambda x: x['id'], reverse=True):
+        lastmod = item.get('iso_date')
+        sm.append('  <url><loc>%st%d.html</loc>%s</url>' % (MIRROR, item['id'], ('<lastmod>%s</lastmod>' % lastmod) if lastmod else ''))
     sm.append('</urlset>')
     open(os.path.join(OUT, 'sitemap.xml'), 'w', encoding='utf8').write('\n'.join(sm) + '\n')
-    print('built', len(pages), 'pages')
+    print('built', len(generated), 'new pages; baseline', len(baseline), '; total', len(pages))
     return pages
 
 if __name__ == '__main__':
