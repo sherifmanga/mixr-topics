@@ -1,0 +1,34 @@
+:root{--ink:#1a1a1a;--muted:#5b5b5b;--accent:#8A1931;--bg:#fff;--line:#e2e2e2;--soft:#f7f5f2}
+*{box-sizing:border-box}
+html{font-size:17px}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI","Noto Naskh Arabic",Tahoma,Arial,sans-serif;line-height:1.85}
+header.site{border-bottom:1px solid var(--line);padding:14px 20px;background:var(--soft)}
+header.site a{color:var(--accent);text-decoration:none;font-weight:700;font-size:1rem}
+main{max-width:44rem;margin:0 auto;padding:28px 20px 48px}
+h1{font-size:1.55rem;line-height:1.5;margin:0 0 10px}
+h2{font-size:1.15rem;color:var(--accent);margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+p{margin:0 0 14px}
+.meta{color:var(--muted);font-size:.9rem;margin:0 0 20px}
+.poster{margin:0 0 22px}
+.poster img{max-width:350px;height:auto;border:1px solid var(--line);border-radius:4px}
+table.facts{width:100%;border-collapse:collapse;margin:0 0 18px;font-size:.95rem}
+table.facts th,table.facts td{text-align:right;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--line)}
+table.facts th{width:9rem;color:var(--muted);font-weight:600}
+blockquote{margin:0;padding:14px 16px;background:var(--soft);border-right:4px solid var(--accent);border-radius:3px}
+blockquote p:last-child{margin-bottom:0}
+.accent{color:var(--accent)}
+a{color:#0b4f9c}
+.trailer{display:inline-block;margin:4px 0 0}
+.muted{color:var(--muted)}
+ul{padding-right:1.2rem;margin:0 0 14px}
+ul li{margin:0 0 8px}
+.ask-box{background:var(--soft);border:1px solid var(--line);border-radius:4px;padding:14px 16px;margin:26px 0}
+.ask-box h2{margin-top:0;border:0;padding:0}
+.ask{font-weight:600}
+.lead{color:var(--muted)}
+ul.topics{list-style:none;padding:0}
+ul.topics li{border-bottom:1px solid var(--line);padding:10px 0}
+ul.topics .d{display:block;color:var(--muted);font-size:.88rem;margin-top:3px}
+.original{margin-top:36px;padding-top:16px;border-top:1px solid var(--line)}
+footer.site{border-top:1px solid var(--line);color:var(--muted);font-size:.85rem;padding:16px 20px;text-align:center;background:var(--soft)}
+hr{border:0;border-top:1px solid var(--line);margin:26px 0}
