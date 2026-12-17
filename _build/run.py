@@ -35,34 +35,37 @@ def current_ids():
         raise StopRun('No published topic pages found in repository root')
     return ids
 
-def read_home():
-    req = Request(FORUM, headers={'User-Agent': UA, 'Accept-Language': 'ar,en;q=0.9', 'Accept': 'text/html'})
+def read_latest():
+    latest_url = urljoin(FORUM, 'latest')
+    req = Request(latest_url, headers={'User-Agent': UA, 'Accept-Language': 'ar,en;q=0.9', 'Accept': 'text/html'})
     try:
         with urlopen(req, timeout=30) as resp:
             code = resp.getcode()
             final_url = resp.geturl()
             body = resp.read()
     except HTTPError as e:
-        raise StopRun(f'forum homepage returned HTTP {e.code}; stopped without retry')
+        raise StopRun(f'/latest returned HTTP {e.code}; stopped without retry')
     except Exception as e:
-        raise StopRun(f'forum homepage request failed; stopped without retry ({type(e).__name__})')
+        raise StopRun(f'/latest request failed; stopped without retry ({type(e).__name__})')
     text = body.decode('utf-8', 'ignore')
     if code != 200 or len(body) < 20000 or 'ميكسر' not in text or 'معلومات' in text or 'rate limit' in text.lower():
-        raise StopRun(f'unusual forum homepage response (HTTP {code}, {len(body)} bytes); stopped without retry')
+        raise StopRun(f'unusual /latest response (HTTP {code}, {len(body)} bytes); stopped without retry')
     if urlsplit(final_url).netloc.lower() != 'mixr.yoo7.com':
-        raise StopRun(f'homepage redirected to unexpected host {urlsplit(final_url).netloc}; stopped without retry')
+        raise StopRun(f'/latest redirected to unexpected host {urlsplit(final_url).netloc}; stopped without retry')
     links = {}
-    for m in re.finditer(r'href\s*=\s*(["\'])(/t\d+-[^"\']+)\1', text, re.I):
-        path = html.unescape(m.group(2))
-        idm = re.match(r'/t(\d+)-', path)
+    for m in re.finditer(r'href\s*=\s*(["\'])([^"\']+)\1', text, re.I):
+        href = html.unescape(m.group(2))
+        link = urljoin(final_url, href)
+        parts = urlsplit(link)
+        if parts.scheme != 'https' or parts.netloc.lower() != 'mixr.yoo7.com':
+            continue
+        idm = re.match(r'/t(\d+)-', parts.path)
         if not idm:
             continue
         tid = int(idm.group(1))
-        link = urljoin(FORUM, path)
-        parts = urlsplit(link)
         links.setdefault(tid, parts._replace(fragment='').geturl())
-    if not links:
-        raise StopRun('forum homepage contained no recognizable topic links; stopped without retry')
+    if len(links) != 50:
+        raise StopRun(f'/latest contained {len(links)} unique topic links, expected 50; stopped without updating')
     return links, len(body)
 
 def verify_baseline(ids, expected_count=None):
@@ -172,14 +175,14 @@ def main():
         raise StopRun('working tree is not clean; refusing to include or overwrite existing changes')
     ids = current_ids()
     index_count, sitemap_count = verify_baseline(ids, expected_count=args.expect_pages)
-    links, home_bytes = read_home()
+    links, latest_bytes = read_latest()
     max_id = max(ids)
     if max(links) < max_id:
-        raise StopRun(f'homepage highest topic t{max(links)} is below mirror highest t{max_id}; response may be stale or incomplete')
+        raise StopRun(f'/latest highest topic t{max(links)} is below mirror highest t{max_id}; response may be stale or incomplete')
     new_items = {tid: url for tid, url in links.items() if tid > max_id and tid not in ids}
     if not new_items:
         print('مفيش جديد')
-        print(f'FORUM_HOMEPAGE_BYTES={home_bytes}; MAX_FORUM_TOPIC={max(links)}; MIRROR_MAX_TOPIC={max_id}')
+        print(f'LATEST_LIST_BYTES={latest_bytes}; MAX_LATEST_TOPIC={max(links)}; MIRROR_MAX_TOPIC={max_id}; LATEST_ENTRIES={len(links)}')
         print(f'PUBLISHED_TOPIC_FILES={len(ids)}; INDEX_LINKS={index_count}; SITEMAP_TOPIC_LINKS={sitemap_count}')
         if clean_status() != before:
             raise StopRun('dry run changed repository files')
