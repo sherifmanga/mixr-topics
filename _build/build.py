@@ -100,6 +100,29 @@ def work_and_year(field_title, topic_title):
 def esc(s):
     return html.escape(s or '', quote=True)
 
+ASCII_DIGITS = set('0123456789')
+ARABIC_DIGITS = set('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹')
+ARABIC_TO_ASCII = str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')
+ASCII_TO_ARABIC = str.maketrans('0123456789', '٠١٢٣٤٥٦٧٨٩')
+
+def normalize_mixed_title_digits(title):
+    """Fix only numeric runs that mix Latin and Arabic digits, by the title's majority."""
+    runs = list(re.finditer(r'[0-9٠-٩۰-۹]+', title or ''))
+    mixed = [m for m in runs
+             if any(c in ASCII_DIGITS for c in m.group())
+             and any(c in ARABIC_DIGITS for c in m.group())]
+    if not mixed:
+        return title
+    ascii_count = sum(c in ASCII_DIGITS for c in title)
+    arabic_count = sum(c in ARABIC_DIGITS for c in title)
+    if ascii_count == arabic_count:
+        raise SystemExit('REFUSED: mixed numeral run has no dominant digit system; review title before publishing')
+    translation = ARABIC_TO_ASCII if ascii_count > arabic_count else ASCII_TO_ARABIC
+    result = title
+    for match in reversed(mixed):
+        result = result[:match.start()] + match.group().translate(translation) + result[match.end():]
+    return result
+
 def render(d):
     t = d['_parsed']
     topic_title = d['title']
@@ -312,7 +335,7 @@ def main(ids=None):
         for item in items:
             desc = (item.get('meta_description') or '')[:180]
             idx.append('        <li><a href="t%d.html">%s</a>%s</li>' % (
-                item['id'], esc(item['title']), ('<span class="d">%s</span>' % esc(desc)) if desc else ''))
+                item['id'], esc(normalize_mixed_title_digits(item['title'])), ('<span class="d">%s</span>' % esc(desc)) if desc else ''))
         idx.append('      </ul>')
         idx.append('    </section>')
     idx += ['</main>', '<footer class="site"><p>النصوص منشورة أصلًا في منتدى ميكسر، والصفحة دي نسخة للقراءة والاقتباس.</p></footer>', '</body>', '</html>']
