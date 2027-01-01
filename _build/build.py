@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Turn parsed forum topics into contract JSON + mirror HTML pages, index and sitemap."""
 import re, os, json, html, glob, hashlib, datetime
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 ROOT = os.environ.get('MIRROR_ROOT', os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DATA = os.environ.get('DATA_DIR', os.path.join(ROOT, 'data'))
@@ -123,6 +125,85 @@ def normalize_mixed_title_digits(title):
         result = result[:match.start()] + match.group().translate(translation) + result[match.end():]
     return result
 
+class IndexBodySanitizer(HTMLParser):
+    """Keep only the simple text and forum-topic links used by the master index."""
+    ALLOWED = {'div', 'strong', 'br', 'a'}
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.stack = []
+    def handle_starttag(self, tag, attrs):
+        if tag not in self.ALLOWED:
+            return
+        emit = True
+        if tag == 'a':
+            href = dict(attrs).get('href', '')
+            u = urlsplit(href)
+            emit = (u.scheme == 'https' and u.netloc == 'mixr.yoo7.com'
+                    and re.fullmatch(r'/t\d+-[A-Za-z0-9%._~-]+', u.path or '') is not None
+                    and not u.query and not u.fragment)
+            if emit:
+                self.parts.append('<a href="%s">' % esc(href))
+        elif tag == 'br':
+            self.parts.append('<br>')
+        else:
+            self.parts.append('<%s>' % tag)
+        if tag != 'br':
+            self.stack.append((tag, emit))
+    def handle_endtag(self, tag):
+        if tag not in self.ALLOWED or tag == 'br':
+            return
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                closing = self.stack[i:]
+                del self.stack[i:]
+                for name, emit in reversed(closing):
+                    if emit:
+                        self.parts.append('</%s>' % name)
+                break
+    def handle_data(self, data):
+        self.parts.append(esc(data))
+    def get_html(self):
+        for name, emit in reversed(self.stack):
+            if emit:
+                self.parts.append('</%s>' % name)
+        self.stack.clear()
+        return ''.join(self.parts)
+
+def render_master_index(d):
+    """Render the forum's changing master index without treating it as a show recommendation."""
+    canonical = d.get('canonical') or ''
+    if not re.match(r'^https://mixr\.yoo7\.com/t354-', canonical):
+        raise SystemExit('REFUSED: t354 has a missing or mismatched canonical')
+    body_text = d.get('body_text') or ''
+    updated = re.search(r'آخر تحديث:\s*([0-9]{1,2}[./][0-9]{1,2}[./][0-9]{4})', body_text)
+    if not updated:
+        raise SystemExit('REFUSED: t354 is missing its source update date')
+    sanitizer = IndexBodySanitizer()
+    sanitizer.feed(d.get('body_html') or '')
+    body = sanitizer.get_html()
+    desc = SEO_OVERRIDES.get('354', '').strip() or 'فهرس منتدى ميكسر: كل مواضيع المنتدى مرتبة حسب الأقسام، مع اسم العمل وسنته ورقم الموضوع ورابطه الأصلي.'
+    title = d.get('title') or ''
+    json_ld = json.dumps({'@context': 'https://schema.org', '@type': 'CollectionPage',
+                          'name': title, 'inLanguage': 'ar', 'url': canonical,
+                          'description': desc}, ensure_ascii=False, indent=2)
+    return '\n'.join([
+        '<!doctype html>', '<html lang="ar" dir="rtl">', '<head>',
+        '<meta charset="utf-8">', '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<title>%s</title>' % esc(title),
+        '<meta name="description" content="%s">' % esc(desc),
+        '<meta property="og:description" content="%s">' % esc(desc),
+        '<link rel="canonical" href="%s">' % esc(canonical),
+        '<link rel="stylesheet" href="assets/style.css">',
+        '<script type="application/ld+json">%s</script>' % json_ld,
+        '</head>', '<body>', '<header class="site"><a href="index.html">مرآة منتدى ميكسر</a></header>',
+        '<main><article>', '<h1>%s</h1>' % esc(title),
+        '<p class="meta"><span>%s</span> · <span>آخر تحديث: %s</span></p>' % (esc(d.get('section_name')), esc(updated.group(1))),
+        '<section class="forum-index">%s</section>' % body,
+        '</article>', '<p class="original"><a href="%s">الموضوع الأصلي على المنتدى</a></p>' % esc(canonical),
+        '</main>', '<footer class="site"><p>نصوص منشورة أصلًا في منتدى ميكسر. الصفحة دي نسخة للقراءة والاقتباس.</p></footer>',
+        '</body>', '</html>', ''])
+
 def render(d):
     t = d['_parsed']
     topic_title = d['title']
@@ -222,7 +303,10 @@ def published_baseline(path, sitemap_dates, section_order):
         fields[txt(th)] = txt(td)
     required = {'title': title, 'description': description, 'canonical': canonical, 'section': section}
     missing = [k for k, v in required.items() if not v]
-    if missing or not poster_match or len(spans) < 3 or len(fields) < 6:
+    if tid == 354:
+        if missing or len(spans) < 2:
+            raise SystemExit('baseline master index t354 lacks required metadata')
+    elif missing or not poster_match or len(spans) < 3 or len(fields) < 6:
         raise SystemExit('baseline page %s lacks fields: %s' % (tid, ','.join(missing or ['poster/meta spans/facts table'])))
     dm = re.match(r'(\d{1,2})[./](\d{1,2})[./](\d{4})', date)
     iso_date = ('%s-%02d-%02d' % (dm.group(3), int(dm.group(2)), int(dm.group(1)))) if dm else None
@@ -282,13 +366,32 @@ def main(ids=None):
         tid = int(d['id'])
         if ids and tid not in ids:
             continue
-        if tid in base_ids:
+        if tid in base_ids and tid != 354:
             raise SystemExit('REFUSED: refusing to overwrite existing published page t%d.html' % tid)
         canon = d.get('canonical')
         if not canon or not canon.startswith('https://mixr.yoo7.com/t%d-' % tid):
             raise SystemExit('REFUSED: missing or mismatched live canonical for t%d' % tid)
         d['canonical_url'] = canon
         d['slug'] = canon.split('mixr.yoo7.com/', 1)[-1]
+        if tid == 354:
+            page = render_master_index(d)
+            desc = re.search(r'<meta name="description" content="([^"]*)">', page)
+            og = re.search(r'<meta property="og:description" content="([^"]*)">', page)
+            ld = re.search(r'"description"\s*:\s*"((?:[^"\\]|\\.)*)"', page, re.S)
+            if not desc or not og or not ld:
+                raise SystemExit('REFUSED: t354 is missing a description metadata field')
+            update_date = re.search(r'آخر تحديث:\s*([0-9]{1,2}[./][0-9]{1,2}[./][0-9]{4})', d.get('body_text') or '')
+            if not update_date:
+                raise SystemExit('REFUSED: t354 is missing its source update date')
+            dm = re.match(r'(\d{1,2})[./](\d{1,2})[./](\d{4})', update_date.group(1))
+            open(os.path.join(OUT, 't354.html'), 'w', encoding='utf8').write(page)
+            generated.append({'id': 354, 'title': d['title'], 'meta_description': html.unescape(desc.group(1)),
+                              'canonical': canon, 'section_name': d['section_name'],
+                              'section_order': order.get(d['section_name'], 999),
+                              'topic_date': update_date.group(1),
+                              'iso_date': '%s-%02d-%02d' % (dm.group(3), int(dm.group(2)), int(dm.group(1))),
+                              'rating': '', 'poster': '', 'poster_width': None, 'poster_height': None, 'fields': {}})
+            continue
         parsed = parse_body(d.get('body_html') or '')
         d['_parsed'] = parsed
         if not d.get('section_name') or not parsed.get('date') or not parsed.get('poster') or len(parsed.get('fields', {})) < 6:
@@ -312,6 +415,9 @@ def main(ids=None):
                           'rating': parsed['fields'].get('التقييم', ''),
                           'poster': parsed['poster']['url'], 'poster_width': parsed['poster']['width'],
                           'poster_height': parsed['poster']['height'], 'fields': parsed['fields']})
+    replaced_ids = {item['id'] for item in generated if item['id'] in base_ids}
+    if replaced_ids:
+        baseline = [item for item in baseline if item['id'] not in replaced_ids]
     pages = baseline + generated
     if len({p['id'] for p in pages}) != len(pages):
         raise SystemExit('duplicate topic IDs after merge')
@@ -347,7 +453,9 @@ def main(ids=None):
         sm.append('  <url><loc>%st%d.html</loc>%s</url>' % (MIRROR, item['id'], ('<lastmod>%s</lastmod>' % lastmod) if lastmod else ''))
     sm.append('</urlset>')
     open(os.path.join(OUT, 'sitemap.xml'), 'w', encoding='utf8').write('\n'.join(sm) + '\n')
-    print('built', len(generated), 'new pages; baseline', len(baseline), '; total', len(pages))
+    new_count = sum(1 for item in generated if item['id'] not in base_ids)
+    refresh_count = len(generated) - new_count
+    print('built', new_count, 'new pages; refreshed', refresh_count, 'index pages; baseline', len(baseline), '; total', len(pages))
     return pages
 
 if __name__ == '__main__':

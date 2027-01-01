@@ -17,7 +17,7 @@ def get(url):
 def main(ids):
     for i, tid in enumerate(ids):
         path=os.path.join(RAW,'t%s.html'%tid)
-        if os.path.exists(path) and os.path.getsize(path)>5000:
+        if tid != 354 and os.path.exists(path) and os.path.getsize(path)>5000:
             print('skip (have)', tid); continue
         url=topics[str(tid)]['url']
         try:

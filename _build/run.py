@@ -82,10 +82,13 @@ def verify_baseline(ids, expected_count=None):
     # Every published page supplies the baseline fields needed to rebuild without forum refetches.
     for tid in ids:
         text = (ROOT / f't{tid}.html').read_text(encoding='utf-8')
-        required = ('<h1', 'name="description"', 'rel="canonical"', 'class="meta"',
-                    'class="poster"', 'class="facts"')
+        required = ('<h1', 'name="description"', 'rel="canonical"', 'class="meta"')
+        if tid != 354:
+            required += ('class="poster"', 'class="facts"')
         if not all(mark in text for mark in required):
             raise StopRun(f't{tid} is missing one or more baseline fields')
+        if tid == 354 and 'الموضوع الأصلي على المنتدى' not in text:
+            raise StopRun('t354 is missing its original-forum link')
     return len(index_ids), len(sitemap_ids)
 
 def run_fetch_build(new_items, ids_before, dry_run=False):
@@ -99,7 +102,8 @@ def run_fetch_build(new_items, ids_before, dry_run=False):
         env = os.environ.copy()
         env.update({'MIRROR_ROOT': str(work), 'TOPICS_FILE': str(work / 'topics.json'),
                     'RAW_DIR': str(work / 'raw'), 'DATA_DIR': str(work / 'data')})
-        subprocess.run([sys.executable, str(ROOT / '_build' / 'fetch.py'), *map(str, sorted(new_items))],
+        fetch_ids = sorted(set(new_items) - {354}) + ([354] if 354 in new_items else [])
+        subprocess.run([sys.executable, str(ROOT / '_build' / 'fetch.py'), *map(str, fetch_ids)],
                        cwd=ROOT, env=env, check=True)
         stops = list((work / 'raw').glob('STOP_*.html')) if (work / 'raw').exists() else []
         if stops:
@@ -112,7 +116,7 @@ def run_fetch_build(new_items, ids_before, dry_run=False):
         generated = work / 'generated'
         for tid in sorted(new_items):
             src, dest = generated / f't{tid}.html', ROOT / f't{tid}.html'
-            if dest.exists():
+            if dest.exists() and tid != 354:
                 raise StopRun(f't{tid} already exists locally; refusing overwrite')
             if not src.is_file():
                 raise StopRun(f'build did not produce t{tid}.html')
@@ -122,7 +126,8 @@ def run_fetch_build(new_items, ids_before, dry_run=False):
             if not src.is_file():
                 raise StopRun(f'build did not produce {name}')
             shutil.copy2(src, ROOT / name)
-        verify_baseline(current_ids(), expected_count=len(ids_before) + len(new_items))
+        expected_count = len(ids_before) + len(set(new_items) - ids_before)
+        verify_baseline(current_ids(), expected_count=expected_count)
         # The repository was clean before any fetch; stage the generated mirror updates as one commit.
         git('add', '-A')
         staged = set(git('diff', '--cached', '--name-only').stdout.splitlines())
@@ -144,7 +149,10 @@ def run_fetch_build(new_items, ids_before, dry_run=False):
             print('WARNING: could not remove token file; remove it securely now', file=sys.stderr)
         commit = git('rev-parse', 'HEAD').stdout.strip()
         print('PUSHED_COMMIT=' + commit)
-        print('NEW_TOPICS=' + ','.join(map(str, sorted(new_items))))
+        new_topic_ids = sorted(set(new_items) - ({354} if 354 in ids_before else set()))
+        print('NEW_TOPICS=' + ','.join(map(str, new_topic_ids)))
+        if 354 in new_items:
+            print('REFRESHED_MASTER_INDEX=t354')
         print('MIRROR_TOPIC_PAGES=' + str(len(current_ids())))
         time.sleep(50)
         for tid in sorted(new_items):
@@ -180,6 +188,14 @@ def main():
     if max(links) < max_id:
         raise StopRun(f'/latest highest topic t{max(links)} is below mirror highest t{max_id}; response may be stale or incomplete')
     new_items = {tid: url for tid, url in links.items() if tid > max_id and tid not in ids}
+    if 354 in ids:
+        existing_index = (ROOT / 't354.html').read_text(encoding='utf-8')
+        canonical = re.search(r'<link\s+rel="canonical"\s+href="([^"]+)"', existing_index, re.I)
+        if not canonical:
+            raise StopRun('t354 baseline page has no canonical source URL; stopped without update')
+        new_items[354] = html.unescape(canonical.group(1))
+    elif 354 in links:
+        new_items[354] = links[354]
     if not new_items:
         print('مفيش جديد')
         print(f'LATEST_LIST_BYTES={latest_bytes}; MAX_LATEST_TOPIC={max(links)}; MIRROR_MAX_TOPIC={max_id}; LATEST_ENTRIES={len(links)}')
@@ -187,7 +203,10 @@ def main():
         if clean_status() != before:
             raise StopRun('dry run changed repository files')
         return 0
-    print('NEW_TOPICS=' + ','.join(map(str, sorted(new_items))))
+    new_topic_ids = sorted(set(new_items) - ({354} if 354 in ids else set()))
+    print('NEW_TOPICS=' + ','.join(map(str, new_topic_ids)))
+    if 354 in new_items:
+        print('REFRESHED_MASTER_INDEX=t354')
     if args.dry_run:
         print('DRY_RUN=1, detected new topic IDs only; no downloads or writes performed')
         if clean_status() != before:
